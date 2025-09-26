@@ -1,0 +1,228 @@
+import streamlit as st
+from datetime import datetime
+from io import BytesIO
+from docx import Document
+from docx.shared import Inches
+from PIL import Image
+import openai
+import os
+import requests
+from dotenv import load_dotenv
+import base64
+
+load_dotenv()
+openai.api_key = os.getenv("CHATGPT_API_KEY")
+
+def generate_text(prompt):
+    if not prompt.strip():
+        return "Not Provided."
+    response = openai.ChatCompletion.create(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "system", "content": "You're a technical documentation expert."},
+            {"role": "user", "content": prompt}
+        ],
+        temperature=0.5
+    )
+    return response.choices[0].message.content.strip()
+
+def generate_image(prompt):
+    image_response = openai.Image.create(
+        prompt=prompt,
+        n=1,
+        size="512x512"
+    )
+    image_url = image_response['data'][0]['url']
+    image_data = BytesIO()
+    image_data.write(requests.get(image_url).content)
+    image_data.seek(0)
+    return image_data
+
+def extract_from_architecture(image_file):
+    img_bytes = image_file.read()
+    img_b64 = base64.b64encode(img_bytes).decode("utf-8")
+
+    response = openai.ChatCompletion.create(
+        model="gpt-4o-mini",
+        messages=[
+            {
+                "role": "system",
+                "content": "You are an expert in SAP CPI integration documentation. Extract sender, sender adapter, receiver, and receiver adapter from architecture diagrams."
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Look at this architecture diagram and identify:\n- Sender\n- Sender Adapter\n- Receiver\n- Receiver Adapter"
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{img_b64}"}
+                    }
+                ]
+            }
+        ]
+    )
+
+    extracted = response.choices[0].message.content.strip()
+
+    details = {
+        "sender": "Not Detected",
+        "sender_adapter": "Not Detected",
+        "receiver": "Not Detected",
+        "receiver_adapter": "Not Detected"
+    }
+    for line in extracted.splitlines():
+        if ":" in line:
+            key, val = line.split(":", 1)
+            key = key.strip().lower()
+            val = val.strip()
+            if "sender adapter" in key:
+                details["sender_adapter"] = val
+            elif "sender" in key:
+                details["sender"] = val
+            elif "receiver adapter" in key:
+                details["receiver_adapter"] = val
+            elif "receiver" in key:
+                details["receiver"] = val
+    return details
+
+def build_doc(data, logos, arch_image):
+    doc = Document()
+
+
+    header_table = doc.add_table(rows=1, cols=2)
+    if logos["logo1"]:
+        header_table.cell(0, 0).paragraphs[0].add_run().add_picture(logos["logo1"], width=Inches(1.0))
+    if logos["logo2"]:
+        header_table.cell(0, 1).paragraphs[0].add_run().add_picture(logos["logo2"], width=Inches(1.0))
+
+    doc.add_heading(data["project_name"], 0).alignment = 1
+    doc.add_paragraph(f"Author: {data['author']}")
+    doc.add_paragraph(f"Date: {data['date']}")
+    doc.add_paragraph(f"Version: {data['version']}")
+    doc.add_page_break()
+
+    doc.add_paragraph("Table of Contents", style='Heading 1')
+    doc.add_paragraph("1. Introduction")
+    doc.add_paragraph("   1.1 Purpose")
+    doc.add_paragraph("   1.2 Scope")
+    doc.add_paragraph("2. Integration Overview")
+    doc.add_paragraph("   2.1 Integration Architecture")
+    doc.add_paragraph("   2.2 Integration Components")
+    doc.add_page_break()
+
+    doc.add_heading("1. Introduction", level=1)
+    doc.add_heading("1.1 Purpose", level=2)
+    doc.add_paragraph(
+        "This document provides a detailed explanation of the solution as conceptualized or proposed to the requirements "
+        "as laid down in solution architecture and mapping sheet. It is intended to provide an insight of implemented solution.\n\n"
+        "This document will serve as reference document for system settings, configuration & development during Realization."
+    )
+    doc.add_heading("1.2 Scope", level=2)
+    doc.add_paragraph(data["scope"])
+
+    doc.add_heading("2. Integration Overview", level=1)
+    doc.add_heading("2.1 Integration Architecture", level=2)
+    doc.add_paragraph(data["integration_architecture"])
+
+    if arch_image:
+        doc.add_paragraph("Architecture Diagram:")
+        doc.add_picture(arch_image, width=Inches(5.5))
+
+    doc.add_heading("2.2 Integration Components", level=2)
+    table = doc.add_table(rows=5, cols=2)
+    table.cell(0, 0).text = "Component"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "Sender"
+    table.cell(1, 1).text = data["sender"]
+    table.cell(2, 0).text = "Sender Adapter"
+    table.cell(2, 1).text = data["sender_adapter"]
+    table.cell(3, 0).text = "Receiver"
+    table.cell(3, 1).text = data["receiver"]
+    table.cell(4, 0).text = "Receiver Adapter"
+    table.cell(4, 1).text = data["receiver_adapter"]
+
+    return doc
+
+st.set_page_config(page_title="AI Tech Spec Generator", layout="wide")
+st.title("AI Technical Specification Generator")
+
+st.sidebar.header("Architecture Diagram")
+arch_upload = st.sidebar.file_uploader("Upload Architecture Diagram", type=["png", "jpg", "jpeg"])
+
+st.sidebar.header("Logos")
+logo1 = st.sidebar.file_uploader("Upload Logo 1", type=["png", "jpg", "jpeg"])
+logo2 = st.sidebar.file_uploader("Upload Logo 2", type=["png", "jpg", "jpeg"])
+
+st.header("Project Information")
+project_name = st.text_input("Project Name")
+author = st.text_input("Prepared by")
+date = st.date_input("Date", datetime.today())
+version = st.selectbox("Version", ["Draft", "v1", "v2"])
+
+st.header("Functional Inputs")
+scope_input = st.text_area("Describe Scope (in simple words)")
+
+st.header("Integration Technical Details")
+use_manual = st.checkbox("Enter manually instead of auto-detect", value=False)
+
+sender = st.text_input("Sender", value="", disabled=not use_manual)
+sender_adapter = st.text_input("Sender Adapter", value="", disabled=not use_manual)
+receiver = st.text_input("Receiver", value="", disabled=not use_manual)
+receiver_adapter = st.text_input("Receiver Adapter", value="", disabled=not use_manual)
+
+extracted_details = None
+if not use_manual and arch_upload:
+    with st.spinner("Extracting integration details from architecture diagram..."):
+        extracted_details = extract_from_architecture(arch_upload)
+    st.subheader("🔍 Extracted Integration Details")
+    st.json(extracted_details)
+
+if st.button("Generate & Build Document"):
+    with st.spinner("Generating..."):
+        scope = generate_text(f"Convert the following into a formal integration scope:\n{scope_input}") if scope_input else "Scope not provided."
+        integration_arch = "The integration architecture is illustrated in the diagram below."
+
+        if not use_manual and arch_upload:
+            details = extracted_details if extracted_details else extract_from_architecture(arch_upload)
+            arch_image = arch_upload
+        elif not arch_upload:
+            img_prompt = f"Create a block diagram showing integration via SAP CPI."
+            arch_image = generate_image(img_prompt)
+            details = {"sender": "Not Detected", "sender_adapter": "Not Detected",
+                       "receiver": "Not Detected", "receiver_adapter": "Not Detected"}
+        else:
+            arch_image = arch_upload
+            details = {"sender": sender, "sender_adapter": sender_adapter,
+                       "receiver": receiver, "receiver_adapter": receiver_adapter}
+
+        data = {
+            "project_name": project_name if project_name else "Unnamed Project",
+            "author": author if author else "Not Provided",
+            "date": str(date) if date else "Not Provided",
+            "version": version if version else "Draft",
+            "scope": scope,
+            "integration_architecture": integration_arch,
+            "sender": details.get("sender", "Not Detected"),
+            "sender_adapter": details.get("sender_adapter", "Not Detected"),
+            "receiver": details.get("receiver", "Not Detected"),
+            "receiver_adapter": details.get("receiver_adapter", "Not Detected")
+        }
+
+        logos = {"logo1": logo1, "logo2": logo2}
+
+        # Build DOCX
+        doc = build_doc(data, logos, arch_image)
+        buffer = BytesIO()
+        doc.save(buffer)
+        buffer.seek(0)
+
+        st.success("Document ready!")
+        st.download_button(
+            "Download DOCX", 
+            buffer, 
+            f"{data['project_name']}_Tech_Spec.docx", 
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
